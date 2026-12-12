@@ -24,6 +24,41 @@ class Showcase(unittest.TestCase):
     def tearDownClass(cls):
         pg.quit()
 
+    def test_subpixel_mountains(self):
+        # A transparent pixel next to a solid ridge should reveal the sky.
+        layer = pg.Surface((4, 1), pg.SRCALPHA)
+        layer.set_at((0, 0), "#aaccee")
+        scratch = pg.Surface((4, 1))
+
+        def row(offset):
+            target = pg.Surface((4, 1))
+            target.fill("#224466")
+            main.scroll_mountains(target, layer, offset, scratch)
+            return [target.get_at((x, 0))[:3] for x in range(4)]
+
+        self.assertEqual(row(0)[0], (170, 204, 238))
+        self.assertEqual(row(1)[3], (170, 204, 238))
+        self.assertEqual(row(-0.25), row(3.75))
+        self.assertEqual(row(0.25), row(-3.75))
+        self.assertEqual(row(0.5)[1], (34, 68, 102))
+        for x in (0, 3):
+            for value, expected in zip(row(0.5)[x], (102, 136, 170)):
+                self.assertAlmostEqual(value, expected, delta=1)
+
+    def test_running_moves_mountains_each_frame(self):
+        scene = self.scene
+        step = main.SPEED * main.MOUNTAIN_RATE / 60
+        target = pg.Surface((main.W, main.H))
+        previous = None
+        for i in range(61):
+            target.blit(scene.sky, (0, 0))
+            main.scroll_mountains(
+                target, scene.mountains, step * i, scene.mountain_scratch
+            )
+            frame = pg.image.tobytes(target, "RGB")
+            self.assertTrue(previous != frame, f"Mountain held at frame {i}")
+            previous = frame
+
     def test_sprites(self):
         for state, (w, h, count, _, _) in main.SHEETS.items():
             frames = set()

@@ -6,7 +6,7 @@ import argparse
 import os
 import random
 import subprocess
-from math import cos, sin, tau
+from math import cos, floor, sin, tau
 from pathlib import Path
 
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent
 W, H = 400, 224
 GROUND = 178
 SPEED = 104
+MOUNTAIN_RATE = 0.11
 DURATION = 10
 AIR = 0.84
 JUMP_HEIGHT = 49
@@ -41,6 +42,23 @@ def repeat(s, layer, x, y):
     width = layer.get_width()
     for pos in range(-round(x) % width - width, W, width):
         s.blit(layer, (pos, y))
+
+
+def scroll_mountains(target, layer, offset, scratch):
+    """Interpolate neighboring views of the range over the same sky."""
+    left = floor(offset)
+    alpha = round((offset - left) * 255)
+    if alpha in (0, 255):
+        repeat(target, layer, round(offset), 0)
+        return
+
+    # Composite each view before blending so transparent edges show the sky
+    # instead of a dark fringe. Only the distant range needs fractional motion.
+    scratch.blit(target, (0, 0))
+    repeat(target, layer, left, 0)
+    repeat(scratch, layer, left + 1, 0)
+    scratch.set_alpha(alpha)
+    target.blit(scratch, (0, 0))
 
 
 def demo(t):
@@ -77,10 +95,11 @@ class Scene:
             return pg.image.load(str(ROOT / "assets" / (name + ".png"))).convert_alpha()
 
         self.sky = load("forest/sky")
+        self.mountains = load("forest/range")
+        self.mountain_scratch = pg.Surface((W, H))
         self.layers = [
             (load("forest/" + name), speed)
             for name, speed in [
-                ("range", 0.11),
                 ("lake", 0.22),
                 ("woods", 0.43),
                 ("spruce", 0.72),
@@ -145,9 +164,10 @@ class Scene:
             if sin(t * tau / 10 * 6 + i * 5) > 0.62:
                 pg.draw.line(s, "#fff9d6", (a - 2, b), (a + 2, b))
                 pg.draw.line(s, "#fff9d6", (a, b - 2), (a, b + 2))
+        scroll_mountains(s, self.mountains, x * MOUNTAIN_RATE, self.mountain_scratch)
         for z, (layer, rate) in enumerate(self.layers):
             repeat(s, layer, x * rate, 0)
-            if z == 1:
+            if z == 0:
                 for k in range(14):
                     y = 146 + k * 2
                     xx = 272 + int(5 * sin(k * 2 + t * tau / 10 * 5) + k % 3 * 2)
@@ -155,7 +175,7 @@ class Scene:
                     pg.draw.line(
                         s, "#cfccbd" if k < 5 else "#90b2c5", (xx - w, y), (xx + w, y)
                     )
-            if z == 2:
+            if z == 1:
                 self.snow(t, x, False)
         repeat(s, self.bank, x * 0.9, GROUND - 31)
         repeat(s, self.trail, x, GROUND)
