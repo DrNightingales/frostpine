@@ -5,6 +5,7 @@
 import os
 import unittest
 from collections import defaultdict
+from itertools import repeat
 from unittest.mock import patch
 
 os.environ["SDL_VIDEODRIVER"] = "dummy"
@@ -45,19 +46,52 @@ class Showcase(unittest.TestCase):
             for value, expected in zip(row(0.5)[x], (102, 136, 170)):
                 self.assertAlmostEqual(value, expected, delta=1)
 
-    def test_running_moves_mountains_each_frame(self):
-        scene = self.scene
-        step = main.SPEED * main.MOUNTAIN_RATE / 60
-        target = pg.Surface((main.W, main.H))
-        previous = None
-        for i in range(61):
-            target.blit(scene.sky, (0, 0))
-            main.scroll_mountains(
-                target, scene.mountains, step * i, scene.mountain_scratch
-            )
-            frame = pg.image.tobytes(target, "RGB")
-            self.assertTrue(previous != frame, f"Mountain held at frame {i}")
-            previous = frame
+    def test_ridge_motion_and_edge_width(self):
+        # Isolate a one-pixel peak. Its center must move steadily and only
+        # the two outside screen columns may mix with the sky.
+        scene = main.Scene()
+        scene.flakes = []
+        scene.layers = []
+        scene.sky.fill("black")
+        scene.mountains.fill((0, 0, 0, 0))
+        scene.mountains.set_at((133, 70), "white")
+        for zoom in (4, 2, 3):
+            scene.set_zoom(zoom)
+            for i in range(-30, 31):
+                camera = main.SPEED * i / 60
+                frame = scene.draw(0, camera, 1, True, -1)
+                self.assertEqual(frame.get_size(), (main.W * zoom, main.H))
+                row = [frame.get_at((x, 70)).r for x in range(120 * zoom, 146 * zoom)]
+                self.assertLessEqual(sum(0 < c < 255 for c in row), 2)
+                self.assertGreaterEqual(row.count(255), zoom - 1)
+                center = sum((x + 0.5) * c for x, c in enumerate(row)) / sum(row)
+                expected = (13.5 - camera * main.MOUNTAIN_RATE) * zoom
+                self.assertAlmostEqual(center, expected, delta=0.01)
+
+    def test_display_pacing(self):
+        with (
+            patch.object(pg.display, "is_vsync", return_value=True),
+            patch.object(main.time, "sleep") as sleep,
+            patch.object(main.time, "perf_counter", side_effect=[0, 0.0083, 0.0167]),
+        ):
+            frames = main.frame_times()
+            self.assertAlmostEqual(next(frames), 0.0083)
+            self.assertAlmostEqual(next(frames), 0.0084)
+            sleep.assert_not_called()
+
+    def test_timer_fallback(self):
+        with (
+            patch.object(pg.display, "is_vsync", return_value=False),
+            patch.object(pg.display, "get_current_refresh_rate", return_value=0),
+            patch.object(main.time, "sleep") as sleep,
+            patch.object(
+                main.time, "perf_counter", side_effect=[0, 0, 0.017, 0.02, 0.033]
+            ),
+        ):
+            frames = main.frame_times()
+            self.assertAlmostEqual(next(frames), 0.017)
+            self.assertAlmostEqual(next(frames), 0.016)
+            self.assertAlmostEqual(sleep.call_args.args[0], 2 / 60 - 0.02)
 
     def test_sprites(self):
         for state, (w, h, count, _, _) in main.SHEETS.items():
@@ -138,12 +172,11 @@ class Showcase(unittest.TestCase):
         events.extend([[key(pg.K_SPACE)], [click], [key(pg.K_ESCAPE)]])
         held = defaultdict(bool, {pg.K_a: True})
         with (
-            patch.object(pg.time, "Clock") as clock,
+            patch.object(main, "frame_times", return_value=repeat(0.05)),
             patch.object(pg.event, "get", side_effect=events),
             patch.object(pg.key, "get_pressed", return_value=held),
             patch.object(main.Scene, "draw", return_value=self.scene.surface) as draw,
         ):
-            clock.return_value.tick.return_value = 50
             main.play()
         frames = [call.args for call in draw.call_args_list]
         self.assertEqual(frames[0][2:], (-1, False, -1, 0, False))
@@ -169,7 +202,7 @@ class Showcase(unittest.TestCase):
             events += [[] for _ in range(main.COMBO_FRAMES - 2)]
             events.append([pg.event.Event(pg.KEYDOWN, key=pg.K_ESCAPE)])
             with (
-                patch.object(pg.time, "Clock") as clock,
+                patch.object(main, "frame_times", return_value=repeat(0.05)),
                 patch.object(pg.event, "get", side_effect=events),
                 patch.object(
                     pg.key,
@@ -180,7 +213,6 @@ class Showcase(unittest.TestCase):
                     main.Scene, "draw", return_value=self.scene.surface
                 ) as draw,
             ):
-                clock.return_value.tick.return_value = 50
                 main.play()
             frames = [call.args for call in draw.call_args_list]
             self.assertEqual(len(frames), main.COMBO_FRAMES + 1)

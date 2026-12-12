@@ -6,6 +6,7 @@ import argparse
 import os
 import random
 import subprocess
+import time
 from math import cos, floor, sin, tau
 from pathlib import Path
 
@@ -40,7 +41,7 @@ SHEETS = {
 
 def repeat(s, layer, x, y):
     width = layer.get_width()
-    for pos in range(-round(x) % width - width, W, width):
+    for pos in range(-round(x) % width - width, s.get_width(), width):
         s.blit(layer, (pos, y))
 
 
@@ -96,7 +97,6 @@ class Scene:
 
         self.sky = load("forest/sky")
         self.mountains = load("forest/range")
-        self.mountain_scratch = pg.Surface((W, H))
         self.layers = [
             (load("forest/" + name), speed)
             for name, speed in [
@@ -135,65 +135,107 @@ class Scene:
             )
             for _ in range(108)
         ]
-        self.surface = pg.Surface((W, H))
+        self.actor = pg.Surface((W, H), pg.SRCALPHA)
+        self.zoom = 0
+        self.set_zoom(1)
+
+    def set_zoom(self, zoom):
+        # Scroll at the window's horizontal resolution. We only scale the
+        # rows vertically when presenting the frame, since the camera never pans up.
+        if self.zoom == zoom:
+            return
+        self.zoom = zoom
+        self.expanded = {}
+        self.surface = pg.Surface((W * zoom, H))
+        self.mountain_scratch = pg.Surface(self.surface.get_size())
+        self.actor_wide = pg.Surface(self.surface.get_size(), pg.SRCALPHA)
+
+    def wide(self, image):
+        if self.zoom == 1:
+            return image
+        if image not in self.expanded:
+            self.expanded[image] = pg.transform.scale_by(image, (self.zoom, 1))
+        return self.expanded[image]
 
     def snow(self, t, camera, front):
         s = self.surface
+        z = self.zoom
         for i, (x, y, v, phase) in enumerate(self.flakes):
             if (i % 5 == 0) != front:
                 continue
             u = t * tau / DURATION
             x = (
-                round(x - 40 * t - camera * (0.42 + 0.2 * v) + 6 * sin(u * 3 + phase))
-                % W
+                round(
+                    z
+                    * (x - 40 * t - camera * (0.42 + 0.2 * v) + 6 * sin(u * 3 + phase))
+                )
+                % s.get_width()
             )
             y = round(y + v * H * t / DURATION + 3 * cos(u * 4 + phase)) % H
             if front:
-                s.fill("#e1fbff", (x, y, 1 + int(v == 2), 1))
+                s.fill("#e1fbff", (x, y, z * (1 + int(v == 2)), 1))
                 if i % 10 == 0:
-                    s.set_at((x, y + 1), "#a7d7f0")
+                    s.fill("#a7d7f0", (x, y + 1, z, 1))
             else:
-                s.set_at((x, y), ("#c7e9ef", "#97b9d1", "#ecfdff")[i % 3])
+                s.fill(("#c7e9ef", "#97b9d1", "#ecfdff")[i % 3], (x, y, z, 1))
 
     def draw(self, t, x, direction, running, jump, slash=-1, combo=False):
         s = self.surface
-        s.blit(self.sky, (0, 0))
+        z = self.zoom
+        camera = x * z
+        s.blit(self.wide(self.sky), (0, 0))
         for i, (a, b) in enumerate(
             [(81, 30), (164, 55), (212, 17), (312, 71), (369, 15), (36, 59), (121, 14)]
         ):
             if sin(t * tau / 10 * 6 + i * 5) > 0.62:
-                pg.draw.line(s, "#fff9d6", (a - 2, b), (a + 2, b))
-                pg.draw.line(s, "#fff9d6", (a, b - 2), (a, b + 2))
-        scroll_mountains(s, self.mountains, x * MOUNTAIN_RATE, self.mountain_scratch)
-        for z, (layer, rate) in enumerate(self.layers):
-            repeat(s, layer, x * rate, 0)
-            if z == 0:
+                s.fill("#fff9d6", ((a - 2) * z, b, 5 * z, 1))
+                s.fill("#fff9d6", (a * z, b - 2, z, 5))
+        scroll_mountains(
+            s, self.wide(self.mountains), camera * MOUNTAIN_RATE, self.mountain_scratch
+        )
+        for index, (layer, rate) in enumerate(self.layers):
+            repeat(s, self.wide(layer), camera * rate, 0)
+            if index == 0:
                 for k in range(14):
                     y = 146 + k * 2
                     xx = 272 + int(5 * sin(k * 2 + t * tau / 10 * 5) + k % 3 * 2)
                     w = round(6 + 3 * sin(k + t * tau / 10 * 9))
-                    pg.draw.line(
-                        s, "#cfccbd" if k < 5 else "#90b2c5", (xx - w, y), (xx + w, y)
+                    s.fill(
+                        "#cfccbd" if k < 5 else "#90b2c5",
+                        ((xx - w) * z, y, (2 * w + 1) * z, 1),
                     )
-            if z == 1:
+            if index == 1:
                 self.snow(t, x, False)
-        repeat(s, self.bank, x * 0.9, GROUND - 31)
-        repeat(s, self.trail, x, GROUND)
-        for u in range((78 - round(x)) % 352 - 352, W + 44, 352):
-            if u < -44:
+        repeat(s, self.wide(self.bank), camera * 0.9, GROUND - 31)
+        repeat(s, self.wide(self.trail), camera, GROUND)
+        spacing = 352 * z
+        for u in range(
+            (78 * z - round(camera)) % spacing - spacing, (W + 44) * z, spacing
+        ):
+            if u < -44 * z:
                 continue
-            s.blit(self.lamp, (u - 34, GROUND - 64))
+            s.blit(self.wide(self.lamp), (u - 34 * z, GROUND - 64))
             factor = round(
                 229 + 20 * sin(t * tau / 10 * 13) + 6 * sin(t * tau / 10 * 21)
             )
-            glow = self.halo.copy()
+            glow = self.wide(self.halo).copy()
             glow.fill((factor, factor, factor), special_flags=pg.BLEND_RGB_MULT)
-            s.blit(glow, (u - 42, GROUND - 72), special_flags=pg.BLEND_RGB_ADD)
+            s.blit(glow, (u - 42 * z, GROUND - 72), special_flags=pg.BLEND_RGB_ADD)
             for j in range(4):
                 age = (t * 0.6 + j * 0.27) % 1
-                xx = u + round(10 * sin(t * tau / 10 * 3 + j) - 8 * age)
+                xx = u + z * round(10 * sin(t * tau / 10 * 3 + j) - 8 * age)
                 yy = GROUND - 38 - round(age * 19)
-                s.set_at((xx, yy), "#ffc567" if age < 0.64 else "#de8957")
+                s.fill("#ffc567" if age < 0.64 else "#de8957", (xx, yy, z, 1))
+        self.draw_actor(t, direction, running, jump, slash, combo)
+        pg.transform.scale(self.actor, s.get_size(), self.actor_wide)
+        s.blit(self.actor_wide, (0, 0))
+        repeat(s, self.wide(self.brush), camera * 1.23, H - 38)
+        self.snow(t, x, True)
+        return s
+
+    def draw_actor(self, t, direction, running, jump, slash, combo):
+        s = self.actor
+        s.fill((0, 0, 0, 0))
         y, frame = jump_pose(jump)
         if 0 <= slash < (COMBO_TIME if combo else SLASH_TIME):
             state = "combo" if combo else ("air_slash" if y else "slash")
@@ -225,9 +267,6 @@ class Scene:
         if direction < 0:
             anchor_x = width - anchor_x
         s.blit(sprite, (px - anchor_x, GROUND - anchor_y - y))
-        repeat(s, self.brush, x * 1.23, H - 38)
-        self.snow(t, x, True)
-        return s
 
 
 def capture():
@@ -244,7 +283,8 @@ def capture():
         t = 0.2 + (i + 0.5) / SLASH_FPS
         beats.blit(scene.draw(t, *demo(t)), (174 * n, 0), (129, 66, 172, 124))
     pg.image.save(pg.transform.scale_by(beats, 2), str(folder / "combo.png"))
-    fps = 40
+    fps = 60
+    scene.set_zoom(4)
     cmd = [
         "ffmpeg",
         "-v",
@@ -255,7 +295,7 @@ def capture():
         "-pix_fmt",
         "rgb24",
         "-s",
-        f"{W}x{H}",
+        f"{W * scene.zoom}x{H}",
         "-r",
         str(fps),
         "-i",
@@ -318,22 +358,45 @@ def capture():
     )
 
 
+def frame_times():
+    # Let the display pace flips. Fall back to absolute deadlines so rounding
+    # every interval to milliseconds cannot drift against the refresh cycle.
+    synced = pg.display.is_vsync()
+    interval = 1 / (pg.display.get_current_refresh_rate() or 60)
+    previous = deadline = time.perf_counter()
+    while True:
+        if not synced:
+            deadline += interval
+            delay = deadline - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -interval:
+                deadline = time.perf_counter()
+        now = time.perf_counter()
+        yield min(now - previous, 0.05)
+        previous = now
+
+
 def play():
     info = pg.display.Info()
     scale = max(1, min(4, info.current_w // W, (info.current_h - 90) // H))
-    screen = pg.display.set_mode((W * scale, H * scale), pg.RESIZABLE)
+    size = (W * scale, H * scale)
+    try:
+        screen = pg.display.set_mode(
+            size, pg.RESIZABLE, vsync=int(pg.display.get_driver() != "dummy")
+        )
+    except pg.error:
+        screen = pg.display.set_mode(size, pg.RESIZABLE)
     pg.display.set_caption(
         "Frostpine   •   A / D  move      Space  jump      J  combo      K  slash      R  replay      P  pause      Esc  exit"
     )
-    clock = pg.time.Clock()
     scene = Scene()
     pg.display.set_icon(scene.frames["idle", 0, 1].subsurface((40, 2, 32, 32)))
     t = 0
     auto = True
     paused = False
     x, direction, running, jump, slash, combo = demo(0)
-    while True:
-        dt = min(clock.tick(60) / 1000, 0.05)
+    for dt in frame_times():
         start_slash = False
         short = False
         for e in pg.event.get():
@@ -400,13 +463,16 @@ def play():
                     jump += dt
                     if jump >= AIR:
                         jump = -1
-        raw = scene.draw(t, x, direction, running, jump, slash, combo)
         sw, sh = screen.get_size()
         zoom = min(sw / W, sh / H)
         zoom = int(zoom) if zoom >= 1 else zoom
         w, h = max(1, int(W * zoom)), max(1, int(H * zoom))
-        screen.fill("#0a1024")
-        screen.blit(pg.transform.scale(raw, (w, h)), ((sw - w) // 2, (sh - h) // 2))
+        scene.set_zoom(max(1, int(zoom)))
+        raw = scene.draw(t, x, direction, running, jump, slash, combo)
+        if (sw, sh) != (w, h):
+            screen.fill("#0a1024")
+        viewport = screen.subsurface(((sw - w) // 2, (sh - h) // 2, w, h))
+        pg.transform.scale(raw, (w, h), viewport)
         pg.display.flip()
 
 
